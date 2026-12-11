@@ -1,0 +1,159 @@
+// @lovable.dev/vite-tanstack-config already includes the following — do NOT add them manually
+// or the app will break with duplicate plugins:
+//   - TanStack devtools (dev-only, first), tanstackStart, viteReact, tailwindcss, tsConfigPaths,
+//     nitro (build-only using cloudflare as a default target), VITE_* env injection, @ path alias,
+//     React/TanStack dedupe, error logger plugins, and sandbox detection (port/host/strictPort).
+// Never set ssr.external or resolve.external: the Worker has no runtime module resolution, so
+// the build fails. Never add compression (compressPublicAssets, vite-plugin-compression):
+// hosting already compresses at the edge.
+// You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
+import { copyFile, access } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { resolve } from "node:path";
+import type { Plugin, ProxyOptions } from "vite";
+import { defineConfig } from "@lovable.dev/vite-tanstack-config";
+
+const isLovableSandbox =
+  process.env["LOVABLE_SANDBOX"] === "1" || Boolean(process.env["DEV_SERVER__PROJECT_PATH"]);
+
+function canReachHost(targetUrl: string): Promise<boolean> {
+  return new Promise((done) => {
+    try {
+      const parsed = new URL(targetUrl);
+      const port = Number(parsed.port) || (parsed.protocol === "https:" ? 443 : 80);
+      const socket = createConnection({ host: parsed.hostname, port });
+      const finish = (ok: boolean) => {
+        socket.removeAllListeners();
+        socket.destroy();
+        done(ok);
+      };
+      socket.setTimeout(250, () => finish(false));
+      socket.once("connect", () => finish(true));
+      socket.once("error", () => finish(false));
+    } catch {
+      done(false);
+    }
+  });
+}
+
+function offlineBackendProxyGuardPlugin(target: string): Plugin {
+  return {
+    name: "careloop:offline-backend-proxy-guard",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const url = req.url ?? "";
+        if (!url.startsWith("/actuator") && !url.startsWith("/api")) {
+          next();
+          return;
+        }
+        void canReachHost(target).then((reachable) => {
+          if (reachable) {
+            next();
+            return;
+          }
+          if (!res.headersSent && !res.writableEnded) {
+            res.statusCode = 503;
+            res.setHeader("Content-Type", "application/json");
+            res.end(
+              JSON.stringify({
+                status: "OFFLINE",
+                detail: "Spring Boot backend is not running; CareLoop is in offline demo mode.",
+              }),
+            );
+          }
+        });
+      });
+    },
+  };
+}
+
+function spaFallback404Plugin() {
+  let root = process.cwd();
+  let clientOutDir = "dist";
+  return {
+    name: "careloop:spa-404-fallback",
+    apply: "build" as const,
+    enforce: "post" as const,
+    configResolved(config: {
+      root: string;
+      environments?: { client?: { build?: { outDir?: string } } };
+    }) {
+      root = config.root;
+      clientOutDir = config.environments?.client?.build?.outDir ?? "dist";
+    },
+    buildApp: {
+      order: "post" as const,
+      async handler() {
+        const outDir = resolve(root, clientOutDir);
+        const indexPath = resolve(outDir, "index.html");
+        const fallbackPath = resolve(outDir, "404.html");
+        try {
+          await access(indexPath);
+          await copyFile(indexPath, fallbackPath);
+        } catch {
+          // Skip if index.html was not emitted.
+        }
+      },
+    },
+  };
+}
+
+function createBackendProxy(target: string): ProxyOptions {
+  return {
+    target,
+    changeOrigin: true,
+    proxyTimeout: 2500,
+    configure: (proxy) => {
+      proxy.on("error", (_err, _req, res) => {
+        if ("writeHead" in res && typeof res.writeHead === "function" && !res.headersSent) {
+          res.writeHead(503, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ status: "OFFLINE" }));
+        } else if ("end" in res && !res.writableEnded) {
+          res.end();
+        }
+      });
+    },
+  };
+}
+
+const apiTarget = process.env["VITE_API_TARGET"] || "http://localhost:8080";
+
+export default defineConfig(
+  isLovableSandbox
+    ? {
+        tanstackStart: {
+          // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
+          // nitro/vite builds from this
+          server: { entry: "server" },
+        },
+      }
+    : {
+        nitro: false,
+        tanstackStart: {
+          server: { entry: "server" },
+          spa: {
+            enabled: true,
+            prerender: {
+              outputPath: "/index",
+            },
+          },
+        },
+        plugins: [offlineBackendProxyGuardPlugin(apiTarget), spaFallback404Plugin()],
+        vite: {
+          server: {
+            proxy: {
+              "/api": createBackendProxy(apiTarget),
+              "/actuator": createBackendProxy(apiTarget),
+            },
+          },
+          environments: {
+            client: {
+              build: {
+                outDir: "dist",
+              },
+            },
+          },
+        },
+      },
+);

@@ -1,0 +1,26 @@
+spring:
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+
+careloop:
+  security:
+    cookie-secure: ${CARELOOP_COOKIE_SECURE:true}
+
+logging:
+  level:
+    root: INFO
+    com.careloop: INFO
+    org.springframework.security: INFO

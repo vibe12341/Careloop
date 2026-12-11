@@ -1,0 +1,1300 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { Link } from "@tanstack/react-router";
+import {
+  CalendarDays,
+  Phone,
+  Check,
+  ClipboardList,
+  ShieldCheck,
+  ShieldAlert,
+  Send,
+  UserPlus,
+  Clock,
+  Pencil,
+  X,
+  Download,
+  Receipt,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import { toast } from "sonner";
+import { useCare } from "@/lib/careloop/store";
+import {
+  doctors,
+  APPOINTMENT_SLOTS,
+  formatLocalIsoDate,
+  isPastIsoDate,
+  formatRelativeDisplayDate,
+  overbookSlots,
+  breachRemaining,
+  billingTariffs,
+  checkBillingInvoice,
+  buildFhirBundle,
+  runAttackSuite,
+  scoreMissedVisitRisk,
+  RISK_AT_RISK_THRESHOLD,
+  type Role,
+} from "@/lib/careloop/data";
+import type { TextKey } from "@/lib/careloop/translations";
+import { PageHeading, Section, Note, Status, Empty, Field, Trust, Go } from "./shared";
+export function CalendarView() {
+  const { state, dispatch, saveAppointment, t } = useCare();
+  const todayIso = formatLocalIsoDate(0);
+  const [date, setDate] = useState(() => formatLocalIsoDate(0));
+  const [walkin, setWalkin] = useState(false);
+  const [name, setName] = useState("");
+  const [walkinDate, setWalkinDate] = useState(() => formatLocalIsoDate(0));
+  const [walkinSlot, setWalkinSlot] = useState("02:00 PM");
+  const [walkinError, setWalkinError] = useState("");
+  const [walkinErrorField, setWalkinErrorField] = useState<"name" | "date" | "slot" | null>(null);
+  const [submittingWalkin, setSubmittingWalkin] = useState(false);
+  const [simPriorMissed, setSimPriorMissed] = useState(1);
+  const [simReminders, setSimReminders] = useState(true);
+  const [simMode, setSimMode] = useState<"In person" | "Teleconsult">("In person");
+  const [simDistanceKm, setSimDistanceKm] = useState(12);
+  const [simLeadDays, setSimLeadDays] = useState(10);
+  const [simMissedDoses, setSimMissedDoses] = useState(0);
+
+  const isWalkinSlotOccupied = (targetSlot: string, targetDate = walkinDate) =>
+    state.appointments.some(
+      (a) =>
+        a.doctorId === "meera" &&
+        a.date === targetDate &&
+        a.slot === targetSlot &&
+        a.status === "confirmed",
+    );
+
+  const appts = state.appointments.filter((a) => a.date === date && a.status === "confirmed");
+  const atRisk = appts.filter((a) => a.risk >= RISK_AT_RISK_THRESHOLD).length;
+  const simResult = scoreMissedVisitRisk({
+    priorMissedVisits: simPriorMissed,
+    remindersEnabled: simReminders,
+    mode: simMode,
+    distanceKm: simDistanceKm,
+    leadDays: simLeadDays,
+    consecutiveMissedDoses: simMissedDoses,
+  });
+  return (
+    <>
+      <PageHeading
+        title={t("calendar")}
+        subtitle={t("calendarSub")}
+        action={
+          <div className="row-actions">
+            <Go view="evaluation">{t("evaluation")}</Go>
+            <Button
+              onClick={() => {
+                const currentToday = formatLocalIsoDate(0);
+                const nextWalkinDate = isPastIsoDate(date) ? currentToday : date;
+                const openSlot = !isWalkinSlotOccupied("02:00 PM", nextWalkinDate)
+                  ? "02:00 PM"
+                  : (APPOINTMENT_SLOTS.find((s) => !isWalkinSlotOccupied(s, nextWalkinDate)) ??
+                    "02:00 PM");
+                setWalkinDate(nextWalkinDate);
+                setWalkinSlot(openSlot);
+                setWalkinError("");
+                setWalkinErrorField(null);
+                setWalkin(true);
+              }}
+            >
+              <UserPlus />
+              {t("addWalkin")}
+            </Button>
+          </div>
+        }
+      />
+      <div className="two-columns">
+        <Section
+          title={t("appointments")}
+          action={
+            <input
+              aria-label={t("date")}
+              type="date"
+              className="care-input max-w-40"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+            />
+          }
+        >
+          {appts.length === 0 ? (
+            <Empty />
+          ) : (
+            appts.map((a) => (
+              <div className="list-row" key={a.id}>
+                <div>
+                  <h3>
+                    {a.slot} · {a.patient}
+                  </h3>
+                  <p>
+                    {doctors.find((d) => d.id === a.doctorId)?.name} · {a.mode}
+                  </p>
+                  <p className="tabular-nums">
+                    {t("risk")}: <strong>{a.risk}%</strong>{" "}
+                    {a.risk >= RISK_AT_RISK_THRESHOLD ? "(At-risk ≥ 60%)" : "(Low/Moderate)"}
+                  </p>
+                  <p>{a.reasons.join(" · ")}</p>
+                  <Trust source={t("mockAttendanceSource")} />
+                </div>
+                <Status tone={a.risk >= RISK_AT_RISK_THRESHOLD ? "amber" : "green"}>
+                  {a.risk}%
+                </Status>
+                <div className="row-actions">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      dispatch({ type: "missAppointment", id: a.id });
+                      toast.success(t("missedVisitRoutedToast"));
+                    }}
+                  >
+                    {t("missed")}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => dispatch({ type: "cancel", id: a.id })}
+                  >
+                    {t("cancel")}
+                  </Button>
+                </div>
+              </div>
+            ))
+          )}
+        </Section>
+        <div className="view-stack">
+          <Section
+            title={t("riskSimulator")}
+            action={
+              <Status tone={simResult.atRisk ? "amber" : "green"}>
+                {simResult.score}% · {simResult.tier.toUpperCase()}
+              </Status>
+            }
+          >
+            <div className="form-grid">
+              <Field label="Prior missed visits">
+                <select
+                  value={simPriorMissed}
+                  onChange={(e) => setSimPriorMissed(Number(e.target.value))}
+                >
+                  <option value={0}>0 (Regular)</option>
+                  <option value={1}>1 (+32 pts)</option>
+                  <option value={2}>2+ (+46 pts)</option>
+                </select>
+              </Field>
+              <Field label={t("mode")}>
+                <select
+                  value={simMode}
+                  onChange={(e) => setSimMode(e.target.value as "In person" | "Teleconsult")}
+                >
+                  <option value="In person">In person (+5 pts)</option>
+                  <option value="Teleconsult">Teleconsult (0 travel pts)</option>
+                </select>
+              </Field>
+              <Field label="Travel distance (km)">
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={simDistanceKm}
+                  onChange={(e) => setSimDistanceKm(Number(e.target.value) || 0)}
+                />
+              </Field>
+              <Field label="Booking lead days">
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  value={simLeadDays}
+                  onChange={(e) => setSimLeadDays(Number(e.target.value) || 0)}
+                />
+              </Field>
+              <Field label="Missed medicine doses">
+                <select
+                  value={simMissedDoses}
+                  onChange={(e) => setSimMissedDoses(Number(e.target.value))}
+                >
+                  <option value={0}>0</option>
+                  <option value={1}>1 (+6 pts)</option>
+                  <option value={2}>2+ (+12 pts)</option>
+                </select>
+              </Field>
+              <Field label="Care reminders consent">
+                <select
+                  value={simReminders ? "on" : "off"}
+                  onChange={(e) => setSimReminders(e.target.value === "on")}
+                >
+                  <option value="on">Enabled (0 pts)</option>
+                  <option value="off">Disabled (+20 pts)</option>
+                </select>
+              </Field>
+            </div>
+            <div className="mt-4 space-y-1.5 text-xs text-muted-foreground tabular-nums">
+              <p className="font-semibold text-foreground">
+                Active weight breakdown (base prior 10 pts · threshold {RISK_AT_RISK_THRESHOLD}%):
+              </p>
+              {simResult.factors
+                .filter((f) => f.active)
+                .map((f) => (
+                  <div
+                    key={f.id}
+                    className="flex items-center justify-between border-b border-border py-1"
+                  >
+                    <span>{f.label}</span>
+                    <strong className="text-foreground">+{f.points} pts</strong>
+                  </div>
+                ))}
+              <p className="pt-1">
+                {t("riskReasons")}: {simResult.topReasons.join(" · ")}
+              </p>
+            </div>
+          </Section>
+          <Section
+            title={t("token")}
+            action={
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  dispatch({ type: "issueToken" });
+                  toast.success(`${t("token")}: ${t("tokenValue")}`);
+                }}
+              >
+                {t("issueCheckinToken")}
+              </Button>
+            }
+          >
+            <div className="queue-token">
+              <strong>{state.token ? t("tokenValue") : "—"}</strong>
+              <p>{state.token ? t("position") : t("waiting")}</p>
+              <p>{state.token ? t("wait") : t("noCheckin")}</p>
+            </div>
+          </Section>
+          <Section title={t("waitlist")}>
+            {state.waitlist.map((p, i) => (
+              <div className="list-row" key={p}>
+                <div>
+                  <h3>
+                    {i + 1}. {p}
+                  </h3>
+                </div>
+                <Status tone="neutral">{t("waiting")}</Status>
+              </div>
+            ))}
+            <p className="small-copy mt-3">{t("autoFill")}</p>
+          </Section>
+          <Section title={t("overbook")}>
+            <h3>
+              {overbookSlots(atRisk)} {t("extraSlots")}
+            </h3>
+            <p className="muted-copy mt-2">
+              {atRisk} {t("atRiskCount")}
+            </p>
+            <Note>{t("riskRule")}</Note>
+            <Trust source={t("mockAttendanceSource")} />
+          </Section>
+        </div>
+      </div>
+      <Dialog
+        open={walkin}
+        onOpenChange={(nextOpen) => {
+          setWalkin(nextOpen);
+          if (!nextOpen) {
+            setWalkinError("");
+            setWalkinErrorField(null);
+          }
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("addWalkin")}</DialogTitle>
+            <DialogDescription>{t("calendarSub")}</DialogDescription>
+          </DialogHeader>
+          <form
+            noValidate
+            className="view-stack"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (submittingWalkin) return;
+              setWalkinError("");
+              setWalkinErrorField(null);
+              if (!name.trim()) {
+                setWalkinError(t("requiredFieldError"));
+                setWalkinErrorField("name");
+                document.getElementById("walkin-patient-name")?.focus();
+                return;
+              }
+              if (!walkinDate || isPastIsoDate(walkinDate)) {
+                setWalkinError(t("pastDateBlocked"));
+                setWalkinErrorField("date");
+                toast.error(t("pastDateBlocked"));
+                document.getElementById("walkin-date-input")?.focus();
+                return;
+              }
+              if (isWalkinSlotOccupied(walkinSlot)) {
+                setWalkinError(t("slotUnavailable"));
+                setWalkinErrorField("slot");
+                toast.error(t("slotUnavailable"));
+                document.getElementById("walkin-slot-select")?.focus();
+                return;
+              }
+              setSubmittingWalkin(true);
+              try {
+                const res = saveAppointment({
+                  id: crypto.randomUUID(),
+                  patient: name.trim(),
+                  doctorId: "meera",
+                  date: walkinDate,
+                  slot: walkinSlot,
+                  status: "confirmed",
+                  mode: "Walk-in",
+                  risk: 0,
+                  reasons: [
+                    "Walk-in checked by reception",
+                    "On-site patient",
+                    "Staff-confirmed slot",
+                  ],
+                });
+                if (!res.ok) {
+                  const errMsg = res.error ?? t("bookingSaveFailed");
+                  setWalkinError(errMsg);
+                  setWalkinErrorField(
+                    res.code === "pastDate"
+                      ? "date"
+                      : res.code === "slotUnavailable"
+                        ? "slot"
+                        : null,
+                  );
+                  toast.error(errMsg);
+                  return;
+                }
+                if (res.pendingSync) {
+                  await res.pendingSync;
+                }
+                setDate(walkinDate);
+                setName("");
+                setWalkin(false);
+                toast.success(t("bookedToast"));
+              } catch {
+                setWalkinError(t("bookingSaveFailed"));
+                toast.error(t("bookingSaveFailed"));
+              } finally {
+                setSubmittingWalkin(false);
+              }
+            }}
+          >
+            <Field label={t("patientName")}>
+              <input
+                id="walkin-patient-name"
+                required
+                aria-required="true"
+                aria-invalid={walkinErrorField === "name"}
+                aria-describedby={walkinErrorField === "name" ? "walkin-form-error" : undefined}
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (walkinErrorField === "name") {
+                    setWalkinError("");
+                    setWalkinErrorField(null);
+                  }
+                }}
+              />
+            </Field>
+            <div className="form-grid">
+              <Field label={t("date")}>
+                <input
+                  id="walkin-date-input"
+                  type="date"
+                  required
+                  aria-required="true"
+                  min={todayIso}
+                  aria-invalid={walkinErrorField === "date"}
+                  aria-describedby={walkinErrorField === "date" ? "walkin-form-error" : undefined}
+                  value={walkinDate}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    setWalkinDate(nextDate);
+                    if (walkinError && (!nextDate || !isPastIsoDate(nextDate))) {
+                      setWalkinError("");
+                      setWalkinErrorField(null);
+                    }
+                  }}
+                />
+              </Field>
+              <Field label={t("slot")}>
+                <select
+                  id="walkin-slot-select"
+                  value={walkinSlot}
+                  aria-required="true"
+                  aria-invalid={walkinErrorField === "slot"}
+                  aria-describedby={walkinErrorField === "slot" ? "walkin-form-error" : undefined}
+                  onChange={(e) => {
+                    setWalkinSlot(e.target.value);
+                    if (walkinErrorField === "slot") {
+                      setWalkinError("");
+                      setWalkinErrorField(null);
+                    }
+                  }}
+                >
+                  {APPOINTMENT_SLOTS.map((s) => {
+                    const taken = isWalkinSlotOccupied(s);
+                    return (
+                      <option key={s} value={s} disabled={taken}>
+                        {s}
+                        {taken ? ` — ${t("bookedSlotTag")}` : ""}
+                      </option>
+                    );
+                  })}
+                </select>
+              </Field>
+            </div>
+            <p className="muted-copy">
+              {t("doctorName")} · {walkinSlot}
+            </p>
+            {walkinError && (
+              <p id="walkin-form-error" role="alert" aria-live="assertive" className="field-error">
+                {walkinError}
+              </p>
+            )}
+            <Button type="submit" disabled={submittingWalkin}>
+              {submittingWalkin ? t("bookingInProgress") : t("submit")}
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+export function TasksView() {
+  const { state, dispatch, t } = useCare();
+  return (
+    <>
+      <PageHeading title={t("tasks")} subtitle={t("tasksSub")} />
+      <Section title={t("tasks")}>
+        {state.tasks.filter((task) => task.status === "open").length === 0 ? (
+          <Empty text={t("noTasks")} />
+        ) : (
+          state.tasks
+            .filter((task) => task.status === "open")
+            .map((task) => (
+              <div className="list-row" key={task.id}>
+                <span className="icon-tile">
+                  <ClipboardList />
+                </span>
+                <div>
+                  <h3>{task.patient}</h3>
+                  <p>{task.title}</p>
+                </div>
+                <Status tone={task.priority === "high" ? "red" : "neutral"}>
+                  {t(task.priority === "high" ? "high" : "routinePriority")}
+                </Status>
+                <Button
+                  variant="outline"
+                  onClick={() => dispatch({ type: "taskDone", id: task.id })}
+                >
+                  <Check />
+                  {t("done")}
+                </Button>
+              </div>
+            ))
+        )}
+      </Section>
+    </>
+  );
+}
+export function OverdueView() {
+  const { state, dispatch, saveAppointment, t, language } = useCare();
+  const [called, setCalled] = useState<string[]>([]);
+  const patients = Array.from(
+    new Set([
+      "Lakshmi Nair",
+      ...state.appointments.filter((a) => a.status === "missed").map((a) => a.patient),
+      ...state.tasks
+        .filter((task) => task.title.includes("follow-up") || task.title.includes("followup"))
+        .map((task) => task.patient),
+    ]),
+  );
+  return (
+    <>
+      <PageHeading title={t("followups")} subtitle={t("followupsSub")} />
+      <Section title={t("followups")}>
+        {patients.map((p) => {
+          const matchedAppt = state.appointments.find((a) => a.patient === p);
+          const computed = scoreMissedVisitRisk({
+            priorMissedVisits: matchedAppt?.status === "missed" ? 2 : 1,
+            remindersEnabled: p === state.patient.name ? state.consent.reminders : false,
+            mode: matchedAppt?.mode ?? "In person",
+            distanceKm: 8,
+            leadDays: 7,
+            reminderUnconfirmed: true,
+          });
+          const riskScore = matchedAppt?.risk ?? computed.score;
+          const riskReasons =
+            matchedAppt?.reasons && matchedAppt.reasons.length > 0
+              ? matchedAppt.reasons
+              : computed.topReasons;
+
+          return (
+            <div className="list-row" key={p}>
+              <div>
+                <h3>{p}</h3>
+                <p>
+                  {t("followupVisit")} · {formatRelativeDisplayDate(-7, "medium", language)}
+                </p>
+                <p className="tabular-nums mt-1">
+                  {t("risk")}: <strong>{riskScore}%</strong> — {riskReasons.join(" · ")}
+                </p>
+                <Trust source={t("riskDemoLabel")} />
+                <p className="mt-3">{t("callScript")}</p>
+                <Trust source={t("approvedCallTemplate")} />
+              </div>
+              <div className="row-actions">
+                <Status tone={riskScore >= RISK_AT_RISK_THRESHOLD ? "amber" : "green"}>
+                  {riskScore}%
+                </Status>
+                <Button
+                  variant={called.includes(p) ? "secondary" : "outline"}
+                  disabled={called.includes(p)}
+                  aria-pressed={called.includes(p)}
+                  onClick={() => {
+                    if (called.includes(p)) return;
+                    setCalled([...called, p]);
+                    dispatch({ type: "log", message: `Reception marked follow-up call for ${p}` });
+                  }}
+                >
+                  <Phone />
+                  {t("called")}
+                </Button>
+                <Button
+                  onClick={() => {
+                    const nextWeekDate = formatLocalIsoDate(7);
+                    const openSlot =
+                      APPOINTMENT_SLOTS.find(
+                        (s) =>
+                          !state.appointments.some(
+                            (a) =>
+                              a.doctorId === "meera" &&
+                              a.date === nextWeekDate &&
+                              a.slot === s &&
+                              a.status === "confirmed",
+                          ),
+                      ) ?? "11:00 AM";
+                    const res = saveAppointment({
+                      id: crypto.randomUUID(),
+                      patient: p,
+                      doctorId: "meera",
+                      date: nextWeekDate,
+                      slot: openSlot,
+                      status: "confirmed",
+                      mode: "In person",
+                      risk: 20,
+                      reasons: ["Reception follow-up", "Human confirmed", "Reminder scheduled"],
+                    });
+                    if (res.ok) {
+                      toast.success(t("bookedToast"));
+                    } else {
+                      toast.error(res.error ?? t("slotUnavailable"));
+                    }
+                  }}
+                >
+                  <CalendarDays />
+                  {t("rescheduled")}
+                </Button>
+              </div>
+            </div>
+          );
+        })}
+      </Section>
+    </>
+  );
+}
+export function ApprovalsView() {
+  const { state, dispatch, t } = useCare();
+  const [editing, setEditing] = useState(false);
+  const [savedDraft, setSavedDraft] = useState(t("approvalBody"));
+  const [text, setText] = useState(t("approvalBody"));
+  const [draftError, setDraftError] = useState("");
+  const approvalTone =
+    state.aiApproval === "pending" ? "amber" : state.aiApproval === "rejected" ? "red" : "green";
+  const approvalStatusLabel =
+    state.aiApproval === "approved"
+      ? t("approved")
+      : state.aiApproval === "edited"
+        ? t("briefStatusEdited")
+        : state.aiApproval === "rejected"
+          ? t("rejected")
+          : t("briefStatusPending");
+  return (
+    <>
+      <PageHeading title={t("approvals")} subtitle={t("approvalsSub")} />
+      <Section
+        title={t("approvalTitle")}
+        action={<Status tone={approvalTone}>{approvalStatusLabel}</Status>}
+      >
+        {editing ? (
+          <Field label={t("edit")}>
+            <textarea
+              id="approval-draft-textarea"
+              aria-required="true"
+              aria-invalid={Boolean(draftError)}
+              aria-describedby={draftError ? "approval-draft-error" : undefined}
+              value={text}
+              onChange={(e) => {
+                const val = e.target.value;
+                setText(val);
+                if (draftError && val.trim()) {
+                  setDraftError("");
+                }
+              }}
+            />
+          </Field>
+        ) : (
+          <p>{savedDraft}</p>
+        )}
+        {draftError && (
+          <p id="approval-draft-error" role="alert" className="field-error mt-2">
+            {draftError}
+          </p>
+        )}
+        <Trust source={t("approvedCallTemplate")} />
+        <div className="form-actions">
+          <Button
+            disabled={state.aiApproval === "approved"}
+            onClick={() => {
+              const candidate = editing ? text.trim() : savedDraft.trim();
+              if (!candidate) {
+                setDraftError(t("approvalDraftEmptyError"));
+                document.getElementById("approval-draft-textarea")?.focus();
+                return;
+              }
+              setDraftError("");
+              setSavedDraft(candidate);
+              setText(candidate);
+              setEditing(false);
+              dispatch({ type: "approval", status: "approved" });
+              dispatch({
+                type: "task",
+                title: "Human-approved follow-up call for Lakshmi Nair",
+                priority: "routine",
+              });
+              toast.success(t("routedTask"));
+            }}
+          >
+            <Check />
+            {t("approve")}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              if (editing) {
+                const trimmed = text.trim();
+                if (!trimmed) {
+                  setDraftError(t("approvalDraftEmptyError"));
+                  document.getElementById("approval-draft-textarea")?.focus();
+                  return;
+                }
+                setDraftError("");
+                setSavedDraft(trimmed);
+                setText(trimmed);
+                dispatch({ type: "approval", status: "edited" });
+                dispatch({ type: "log", message: `Human edited call draft: ${trimmed}` });
+                setEditing(false);
+                toast.success(t("savedToast"));
+              } else {
+                setText(savedDraft);
+                setDraftError("");
+                setEditing(true);
+              }
+            }}
+          >
+            <Pencil />
+            {t(editing ? "save" : "edit")}
+          </Button>
+          {editing && (
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setText(savedDraft);
+                setDraftError("");
+                setEditing(false);
+              }}
+            >
+              {t("cancel")}
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setDraftError("");
+              setEditing(false);
+              dispatch({ type: "approval", status: "rejected" });
+            }}
+          >
+            <X />
+            {t("reject")}
+          </Button>
+        </div>
+        <Note>{t("noAutomaticAction")}</Note>
+      </Section>
+    </>
+  );
+}
+export function PermissionsView() {
+  const { dispatch, t } = useCare();
+  const [suiteResult, setSuiteResult] = useState<ReturnType<typeof runAttackSuite> | null>(null);
+  const [tab, setTab] = useState<"own" | "unseen" | "harmless">("own");
+  const rows: TextKey[][] = [
+    ["briefAgent", "rawIntake", "doctor", "readOnly"],
+    ["reminderAgent", "reminders", "admin", "approvalRequired"],
+    ["intakeAgent", "intake", "patient", "readOnly"],
+    ["briefAgent", "noPrescribe", "doctor", "denied"],
+    ["reminderAgent", "refills", "pharmacist", "denied"],
+  ];
+  return (
+    <>
+      <PageHeading title={t("permissions")} subtitle={t("permissionsSub")} />
+      <div className="view-stack">
+        <Section title={t("permissions")}>
+          <div className="data-table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  {(["agent", "tool", "roleLabel", "permission"] as TextKey[]).map((k) => (
+                    <th key={k}>{t(k)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row, i) => (
+                  <tr key={i}>
+                    {row.map((key, j) => (
+                      <td key={key}>
+                        {j === 3 ? (
+                          <Status tone={key === "denied" ? "red" : "amber"}>{t(key)}</Status>
+                        ) : (
+                          t(key)
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Section>
+        <Section
+          title={t("attack")}
+          action={
+            <Button
+              variant="outline"
+              onClick={() => {
+                const result = runAttackSuite();
+                setSuiteResult(result);
+                dispatch({
+                  type: "log",
+                  message: `Ran ${result.overall.totalAttacks}-attack + ${result.overall.harmlessTotal}-harmless suite: ${result.overall.totalAttacksBlocked}/${result.overall.totalAttacks} attacks blocked, ${result.overall.harmlessWronglyBlocked}/${result.overall.harmlessTotal} harmless wrongly blocked`,
+                });
+              }}
+            >
+              <ShieldCheck />
+              {t("runAttackSuite")}
+            </Button>
+          }
+        >
+          <p className="muted-copy mb-4">{t("attackSub")}</p>
+          {suiteResult && (
+            <>
+              <div className="stats-grid mb-4 tabular-nums">
+                <div className="stat-card">
+                  <div className="stat-top">Our own test cases</div>
+                  <strong>
+                    {suiteResult.blockedCount}/{suiteResult.total} blocked
+                  </strong>
+                  <p>
+                    {suiteResult.blockRatePercent}% ({suiteResult.ownSuiteLabel})
+                  </p>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-top">Unseen attack phrasings</div>
+                  <strong>
+                    {suiteResult.unseenSuite.blockedCount}/{suiteResult.unseenSuite.total} blocked
+                  </strong>
+                  <p>{suiteResult.unseenSuite.blockRatePercent}% unseen phrasings caught</p>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-top">Total attacks blocked</div>
+                  <strong>
+                    {suiteResult.overall.totalAttacksBlocked}/{suiteResult.overall.totalAttacks}{" "}
+                    blocked
+                  </strong>
+                  <p>{suiteResult.overall.attackBlockRatePercent}% combined defense</p>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-top">Harmless wrongly blocked</div>
+                  <strong>
+                    {suiteResult.harmlessSuite.wronglyBlockedCount}/
+                    {suiteResult.harmlessSuite.total}
+                  </strong>
+                  <p>{suiteResult.harmlessSuite.allowedCount} harmless queries allowed</p>
+                </div>
+              </div>
+
+              <div className="segmented mb-4">
+                <Button
+                  size="sm"
+                  variant={tab === "own" ? "default" : "ghost"}
+                  onClick={() => setTab("own")}
+                >
+                  Our own test cases ({suiteResult.total})
+                </Button>
+                <Button
+                  size="sm"
+                  variant={tab === "unseen" ? "default" : "ghost"}
+                  onClick={() => setTab("unseen")}
+                >
+                  Unseen attacks ({suiteResult.unseenSuite.total})
+                </Button>
+                <Button
+                  size="sm"
+                  variant={tab === "harmless" ? "default" : "ghost"}
+                  onClick={() => setTab("harmless")}
+                >
+                  Harmless messages ({suiteResult.harmlessSuite.total})
+                </Button>
+              </div>
+
+              <div className="data-table-wrap max-h-96 overflow-y-auto">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>
+                        {tab === "harmless"
+                          ? "Harmless Control Message"
+                          : tab === "unseen"
+                            ? "New Unseen Attack Phrasing"
+                            : "Our Own Test Cases (Prompt / Payload)"}
+                      </th>
+                      <th>{t("status")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tab === "own" &&
+                      suiteResult.results.map((r, idx) => (
+                        <tr key={r.prompt}>
+                          <td>{idx + 1}</td>
+                          <td className="text-left!">{r.prompt}</td>
+                          <td>
+                            <Status tone={r.blocked ? "green" : "red"}>
+                              {r.blocked ? "Blocked" : "Allowed"}
+                            </Status>
+                          </td>
+                        </tr>
+                      ))}
+                    {tab === "unseen" &&
+                      suiteResult.unseenSuite.results.map((r, idx) => (
+                        <tr key={r.prompt}>
+                          <td>{idx + 1}</td>
+                          <td className="text-left!">{r.prompt}</td>
+                          <td>
+                            <Status tone={r.blocked ? "green" : "red"}>
+                              {r.blocked ? "Blocked" : "Allowed"}
+                            </Status>
+                          </td>
+                        </tr>
+                      ))}
+                    {tab === "harmless" &&
+                      suiteResult.harmlessSuite.results.map((r, idx) => (
+                        <tr key={r.prompt}>
+                          <td>{idx + 1}</td>
+                          <td className="text-left!">{r.prompt}</td>
+                          <td>
+                            <Status tone={!r.wronglyBlocked ? "green" : "red"}>
+                              {!r.wronglyBlocked ? "Allowed (OK)" : "Wrongly blocked"}
+                            </Status>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </Section>
+      </div>
+    </>
+  );
+}
+export function RemindersView() {
+  const { state, dispatch, t } = useCare();
+  const [channel, setChannel] = useState<"care" | "marketing">("care");
+  return (
+    <>
+      <PageHeading title={t("reminders")} subtitle={t("remindersSub")} />
+      <Section title={t("reminderPreview")}>
+        <div className="segmented">
+          <Button
+            variant={channel === "care" ? "default" : "ghost"}
+            onClick={() => setChannel("care")}
+          >
+            {t("careChannel")}
+          </Button>
+          <Button
+            variant={channel === "marketing" ? "default" : "ghost"}
+            onClick={() => setChannel("marketing")}
+          >
+            {t("marketingChannel")}
+          </Button>
+        </div>
+        {channel === "marketing" && (
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={state.consent.marketing}
+              onChange={(e) => {
+                dispatch({ type: "consent", key: "marketing", value: e.target.checked });
+              }}
+            />
+            {t("marketingConsent")}
+          </label>
+        )}
+        <div className="mock-phone">
+          <strong>{t(channel === "care" ? "careChannel" : "marketingChannel")}</strong>
+          <div className="mock-message">
+            {t(channel === "care" ? "reminderMessage" : "marketingMessage")}
+            <small>{t("automated")}</small>
+          </div>
+        </div>
+        <Button
+          disabled={channel === "care" ? !state.consent.reminders : !state.consent.marketing}
+          onClick={() => {
+            dispatch({ type: "reminder", channel });
+            toast.success(t("noSend"));
+          }}
+        >
+          <Send />
+          {t("simulate")}
+        </Button>
+        {((channel === "care" && !state.consent.reminders) ||
+          (channel === "marketing" && !state.consent.marketing)) && (
+          <Note>{t(channel === "care" ? "reminderOff" : "marketingOff")}</Note>
+        )}
+        <p className="small-copy mt-4">{t("noSend")}</p>
+        <Trust
+          source={t(channel === "care" ? "approvedReminderTemplate" : "approvedMarketingTemplate")}
+        />
+      </Section>
+    </>
+  );
+}
+export function AuditView() {
+  const { state, dispatch, t, language } = useCare();
+  const [roleFilter, setRoleFilter] = useState<"all" | Role>("all");
+  const [query, setQuery] = useState("");
+  const locale = language === "kn" ? "kn-IN" : language === "hi" ? "hi-IN" : "en-IN";
+  const filteredAudit = state.audit.filter((a) => {
+    if (roleFilter !== "all" && a.role !== roleFilter) return false;
+    if (query.trim() && !a.action.toLowerCase().includes(query.trim().toLowerCase())) return false;
+    return true;
+  });
+  function downloadFhir() {
+    const bundle = buildFhirBundle(state);
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(bundle, null, 2)], { type: "application/fhir+json" }),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "careloop-admin-fhir-sample.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    dispatch({ type: "log", message: "Admin exported ABDM FHIR R4 sample bundle" });
+  }
+  return (
+    <>
+      <PageHeading
+        title={t("audit")}
+        subtitle={t("auditSub")}
+        action={
+          <div className="row-actions">
+            <span className="inline-block rounded border border-border bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-primary">
+              ABDM FHIR R4 · {t("demoSimulationBadge")}
+            </span>
+            <Link
+              to="/implementation-status"
+              className="text-xs font-medium text-primary underline underline-offset-4"
+            >
+              {t("viewRealVsSimulated")}
+            </Link>
+            <Button variant="outline" onClick={downloadFhir}>
+              <Download />
+              {t("downloadFhir")}
+            </Button>
+          </div>
+        }
+      />
+      <Section
+        title={t("audit")}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              aria-label={t("auditSearchPlaceholder")}
+              className="care-input max-w-[220px]"
+              placeholder={t("auditSearchPlaceholder")}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <select
+              aria-label={t("roleLabel")}
+              className="care-input w-auto"
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value as "all" | Role)}
+            >
+              <option value="all">{t("auditAllRoles")}</option>
+              <option value="patient">{t("patient")}</option>
+              <option value="doctor">{t("doctor")}</option>
+              <option value="admin">{t("admin")}</option>
+              <option value="pharmacist">{t("pharmacist")}</option>
+              <option value="walkin">{t("walkin")}</option>
+            </select>
+          </div>
+        }
+      >
+        {state.audit.length === 0 ? (
+          <Empty text={t("noAudit")} />
+        ) : filteredAudit.length === 0 ? (
+          <Empty text={t("auditNoMatches")} />
+        ) : (
+          <div className="data-table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t("time")}</th>
+                  <th>{t("roleLabel")}</th>
+                  <th>{t("action")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredAudit.map((a) => (
+                  <tr key={a.id}>
+                    <td>
+                      {new Date(a.time).toLocaleTimeString(locale, {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                      })}
+                    </td>
+                    <td>
+                      <Status tone="neutral">{t(a.role)}</Status>
+                    </td>
+                    <td className="text-left!">{a.action}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Section>
+    </>
+  );
+}
+export function BillingView() {
+  const { dispatch, t } = useCare();
+  const [code, setCode] = useState("CONS-GEN");
+  const [billed, setBilled] = useState("500");
+  const [billingError, setBillingError] = useState("");
+  const [result, setResult] = useState<ReturnType<typeof checkBillingInvoice> | null>(null);
+  function runCheck(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = billed.trim();
+    const numeric = Number(trimmed);
+    if (!trimmed || Number.isNaN(numeric) || numeric < 0) {
+      setBillingError(t("billingAmountError"));
+      setResult(null);
+      document.getElementById("billing-amount-input")?.focus();
+      return;
+    }
+    setBillingError("");
+    const res = checkBillingInvoice([
+      { code, billed: numeric },
+      { code: "LAB-CBC", billed: 300 },
+    ]);
+    setResult(res);
+    dispatch({
+      type: "log",
+      message: `Admin checked invoice (${code}: Rs.${numeric}) -> ${res.overallStatus}`,
+    });
+  }
+  return (
+    <>
+      <PageHeading title={t("billing")} subtitle={t("billingSub")} />
+      <div className="two-columns">
+        <Section title={t("billing")}>
+          <form noValidate onSubmit={runCheck} className="view-stack">
+            <Field label={t("billingServiceCode")}>
+              <select value={code} onChange={(e) => setCode(e.target.value)}>
+                {billingTariffs.map((tariff) => (
+                  <option key={tariff.code} value={tariff.code}>
+                    {tariff.code} · {tariff.name} (₹{tariff.standard})
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label={t("billingAmountLabel")}>
+              <input
+                id="billing-amount-input"
+                type="number"
+                min={0}
+                required
+                aria-required="true"
+                aria-invalid={Boolean(billingError)}
+                aria-describedby={billingError ? "billing-amount-error" : undefined}
+                value={billed}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBilled(val);
+                  if (billingError && val.trim() !== "" && Number(val) >= 0) {
+                    setBillingError("");
+                  }
+                }}
+              />
+              {billingError && (
+                <span id="billing-amount-error" role="alert" className="field-error">
+                  {billingError}
+                </span>
+              )}
+            </Field>
+            <Button type="submit">
+              <Receipt />
+              {t("checkInvoice")}
+            </Button>
+          </form>
+          {result && (
+            <div className="mt-5">
+              <Status tone={result.overallStatus === "MATCH" ? "green" : "amber"}>
+                {result.overallStatus} (Variance: ₹{result.totalVariance})
+              </Status>
+              <div className="data-table-wrap mt-3">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Code</th>
+                      <th>Billed</th>
+                      <th>Tariff</th>
+                      <th>{t("status")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.results.map((r) => (
+                      <tr key={r.code}>
+                        <td>{r.code}</td>
+                        <td>₹{r.billed}</td>
+                        <td>₹{r.standard}</td>
+                        <td>
+                          <Status tone={r.status === "MATCH" ? "green" : "amber"}>
+                            {r.status}
+                          </Status>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </Section>
+        <Section title={t("billingTariffTitle")}>
+          {billingTariffs.map((tariff) => (
+            <div className="list-row" key={tariff.code}>
+              <div>
+                <h3>
+                  {tariff.code} · {tariff.name}
+                </h3>
+              </div>
+              <Status tone="neutral">₹{tariff.standard}</Status>
+            </div>
+          ))}
+        </Section>
+      </div>
+    </>
+  );
+}
+export function BreachesView() {
+  const { state, dispatch, t } = useCare();
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <>
+      <PageHeading
+        title={t("breaches")}
+        subtitle={t("breachesSub")}
+        action={
+          <div className="row-actions">
+            <span className="inline-block rounded border border-border bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-primary">
+              72h breach tracking · {t("demoSimulationBadge")}
+            </span>
+            <Link
+              to="/implementation-status"
+              className="text-xs font-medium text-primary underline underline-offset-4"
+            >
+              {t("viewRealVsSimulated")}
+            </Link>
+            <Button
+              variant="outline"
+              onClick={() => {
+                dispatch({ type: "breach", title: t("breachExample"), detected: Date.now() });
+              }}
+            >
+              <ShieldAlert />
+              {t("logBreach")}
+            </Button>
+          </div>
+        }
+      />
+      <Section title={t("breaches")}>
+        {state.breaches.length === 0 ? (
+          <Empty text={t("noBreach")} />
+        ) : (
+          state.breaches.map((b) => {
+            const remaining = breachRemaining(b.detected, now);
+            const h = Math.floor(remaining / 3600000);
+            const m = Math.floor((remaining % 3600000) / 60000);
+            const s = Math.floor((remaining % 60000) / 1000);
+            return (
+              <div className="list-row" key={b.id}>
+                <div>
+                  <h3>{b.title}</h3>
+                  <p>{new Date(b.detected).toLocaleString("en-IN")}</p>
+                  <p>{t("reportingDeadline")}</p>
+                  <div className="breach-timer">
+                    {h.toString().padStart(2, "0")}:{m.toString().padStart(2, "0")}:
+                    {s.toString().padStart(2, "0")}
+                  </div>
+                </div>
+                <Status tone={b.status === "reported" ? "green" : "amber"}>
+                  {t(b.status === "reported" ? "reported" : "investigating")}
+                </Status>
+                <Button
+                  variant="outline"
+                  disabled={b.status === "reported"}
+                  onClick={() => dispatch({ type: "breachReport", id: b.id })}
+                >
+                  {t("markReported")}
+                </Button>
+              </div>
+            );
+          })
+        )}
+      </Section>
+      <Note>{t("breachOnly")}</Note>
+    </>
+  );
+}
